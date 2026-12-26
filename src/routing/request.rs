@@ -22,4 +22,12 @@ impl Request {
     pub fn required_context(&self) -> u64 {
         u64::from(self.input_tokens) + u64::from(self.max_output_tokens)
     }
+
+    pub fn input_tokens(&self) -> u32 {
+        self.input_tokens
+    }
+
+    pub fn max_output_tokens(&self) -> u32 {
+        self.max_output_tokens
+    }
 }

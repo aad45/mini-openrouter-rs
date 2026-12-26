@@ -2,6 +2,7 @@ mod routing;
 use routing::endpoint::Endpoint;
 use routing::request::Request;
 use routing::router::Router;
+use routing::strategy::Strategy;
 
 fn main() {
     // could also write as let endp1: Endpoint = Endpoint::new()
@@ -49,7 +50,7 @@ fn main() {
     let request = Request::new(String::from("DeepSeek-V3"), 40_000, 10_000);
 
     // match is like a c++ switch statemtn that can extract values
-    match router.route(&request) {
+    match router.route(&request, &Strategy::Cheapest) {
         Some(endpoint) => {
             println!("Selected provider {}", endpoint.provider());
         }
