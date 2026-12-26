@@ -25,4 +25,44 @@ impl Endpoint {
             cost_per_million_tok_output,
         }
     }
+
+    pub fn supports_context(&self, required_context: u32) -> bool {
+        self.context_length >= required_context
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.available
+    }
+
+    pub fn set_available(&mut self, available: bool) -> () {
+        self.available = available
+    }
+
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    pub fn is_eligible(&self, required_context: u32) -> bool {
+        // self.supports_context(required_context) && self.is_available()
+        if self.supports_context(required_context) && self.is_available() {
+            return true;
+        } else {
+            return false;
+        }
+    }
+
+    pub fn estimated_cost(&self, input_tokens: u32, output_tokens: u32) -> u64 {
+        /*
+        let cost: u64;
+        // cant set twice
+
+        cost = ((u64::from(input_tokens) * self.cost_per_million_tok_input) + (u64::from(output_tokens) * self.cost_per_million_tok_output)) / 1_000_000;
+        return cost;
+        */
+
+        let input_cost = u64::from(input_tokens) * self.cost_per_million_tok_input;
+        let output_cost = u64::from(output_tokens) * self.cost_per_million_tok_output;
+
+        (input_cost + output_cost) / 1_000_000
+    }
 }
