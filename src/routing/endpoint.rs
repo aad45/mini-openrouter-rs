@@ -2,6 +2,7 @@
 
 pub struct Endpoint {
     provider: String,
+    model: String,
     context_length: u32, // u is unsigned integer, i is signed ineger, f is float
     available: bool,
     cost_per_million_tok_input: u64, // measuring in microdollars
@@ -13,12 +14,14 @@ impl Endpoint {
 
     pub fn new(
         provider: String,
+        model: String,
         context_length: u32,
         cost_per_million_tok_input: u64,
         cost_per_million_tok_output: u64,
     ) -> Self {
         Self {
             provider,
+            model,
             context_length,
             available: true,
             cost_per_million_tok_input,
@@ -26,8 +29,8 @@ impl Endpoint {
         }
     }
 
-    pub fn supports_context(&self, required_context: u32) -> bool {
-        self.context_length >= required_context
+    pub fn supports_context(&self, required_context: u64) -> bool {
+        u64::from(self.context_length) >= required_context
     }
 
     pub fn is_available(&self) -> bool {
@@ -42,7 +45,11 @@ impl Endpoint {
         &self.provider
     }
 
-    pub fn is_eligible(&self, required_context: u32) -> bool {
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn is_eligible(&self, required_context: u64) -> bool {
         // self.supports_context(required_context) && self.is_available()
         if self.supports_context(required_context) && self.is_available() {
             return true;
