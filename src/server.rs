@@ -1,4 +1,7 @@
+use crate::routing::error::RoutingError;
+use crate::routing::request::Request;
 use crate::routing::router::Router as InferenceRouter;
+use crate::routing::strategy::Strategy;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router, extract::State, routing::get};
@@ -29,6 +32,36 @@ struct ChatRequest {
     model: String,
     messages: Vec<ChatMessage>,
     max_tokens: u32,
+}
+
+#[derive(Serialize)]
+struct RoutingResponse {
+    model: String,
+    provider: String,
+    estimated_input_tokens: u32,
+    max_output_tokens: u32,
+    estimated_cost_usd: f64, // double
+}
+
+impl ChatRequest {
+    fn estimate_input_tokens(&self) -> u32 {
+        let mut token_counter: usize = 0;
+
+        for message in &self.messages {
+            let characters = message.content.chars().count();
+            let estimated = characters.div_ceil(4); // assuming for now each token is 4 chars, need to change mdoel dependant later
+
+            token_counter += estimated;
+        }
+
+        return u32::try_from(token_counter).unwrap_or(u32::MAX); // return the maximum value if conversion fails
+    }
+
+    fn to_routing_request(&self) -> Request {
+        let input_tokens = self.estimate_input_tokens();
+
+        return Request::new(self.model.clone(), input_tokens, self.max_tokens);
+    }
 }
 
 #[derive(Serialize)]
@@ -81,15 +114,37 @@ async fn health(
     return Ok(Json(response));
 }
 
-async fn chat_completion(Json(request): Json<ChatRequest>) -> &'static str {
-    println!("Model: {}", request.model);
-    println!("Max tokens: {}", request.max_tokens);
+async fn chat_completion(
+    State(router): State<Arc<Mutex<InferenceRouter>>>,
+    Json(request): Json<ChatRequest>,
+) -> Result<Json<RoutingResponse>, StatusCode> {
+    let routing_request = request.to_routing_request();
 
-    for message in &request.messages {
-        println!("{} {}", message.role, message.content);
+    let mut guard = match router.lock() {
+        Ok(guard) => guard,
+        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+
+    match guard.route(&routing_request, &Strategy::Cheapest) {
+        Ok(endpoint) => {
+            let input_tokens = routing_request.input_tokens();
+            let output_tokens = routing_request.max_output_tokens();
+
+            let cost = endpoint.estimated_cost_pico(input_tokens, output_tokens);
+
+            return Ok(Json(RoutingResponse {
+                model: request.model,
+                provider: String::from(endpoint.provider()),
+                estimated_input_tokens: input_tokens,
+                max_output_tokens: output_tokens,
+                estimated_cost_usd: cost as f64 / 1_000_000_000_000.0,
+            }));
+        }
+        Err(RoutingError::ModelNotFound) => return Err(StatusCode::NOT_FOUND),
+        Err(RoutingError::ContextLengthExceeded) => return Err(StatusCode::BAD_REQUEST),
+        Err(RoutingError::NoEndpoints) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        Err(RoutingError::NoAvailableProviders) => return Err(StatusCode::SERVICE_UNAVAILABLE),
     }
-
-    return "Request received";
 }
 
 // function has three responsibilities

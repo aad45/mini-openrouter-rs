@@ -42,14 +42,14 @@ impl Router {
 
     pub fn route_cheapest(&self, request: &Request) -> Option<&Endpoint> {
         let mut cheapest_endpoint: Option<&Endpoint> = None;
-        let mut lowest_cost: u64 = u64::MAX;
+        let mut lowest_cost: u128 = u128::MAX;
 
         for endpoint in &self.endpoints {
             if endpoint.model() == request.model()
                 && endpoint.is_eligible(request.required_context())
             {
-                let cost =
-                    endpoint.estimated_cost(request.input_tokens(), request.max_output_tokens());
+                let cost = endpoint
+                    .estimated_cost_pico(request.input_tokens(), request.max_output_tokens());
 
                 if cheapest_endpoint.is_none() || cost < lowest_cost {
                     lowest_cost = cost;

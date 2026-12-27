@@ -58,7 +58,7 @@ impl Endpoint {
         }
     }
 
-    pub fn estimated_cost(&self, input_tokens: u32, output_tokens: u32) -> u64 {
+    pub fn estimated_cost_pico(&self, input_tokens: u32, output_tokens: u32) -> u128 {
         /*
         let cost: u64;
         // cant set twice
@@ -67,9 +67,10 @@ impl Endpoint {
         return cost;
         */
 
-        let input_cost = u64::from(input_tokens) * self.cost_per_million_tok_input;
-        let output_cost = u64::from(output_tokens) * self.cost_per_million_tok_output;
+        let input_cost = u128::from(input_tokens) * u128::from(self.cost_per_million_tok_input);
 
-        (input_cost + output_cost) / 1_000_000
+        let output_cost = u128::from(output_tokens) * u128::from(self.cost_per_million_tok_output);
+
+        return input_cost + output_cost;
     }
 }
