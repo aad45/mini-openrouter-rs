@@ -1,5 +1,4 @@
-mod routing;
-mod server;
+use mini_openrouter_rs::{routing, server};
 use routing::endpoint::Endpoint;
 use routing::request::Request;
 use routing::router::Router;

@@ -21,19 +21,6 @@ struct HealthResponse {
     available_endpoints: usize,
 }
 
-#[derive(Deserialize)]
-struct ChatMessage {
-    role: String,
-    content: String,
-}
-
-#[derive(Deserialize)]
-struct ChatRequest {
-    model: String,
-    messages: Vec<ChatMessage>,
-    max_tokens: u32,
-}
-
 #[derive(Serialize)]
 struct RoutingResponse {
     model: String,
@@ -41,6 +28,20 @@ struct RoutingResponse {
     estimated_input_tokens: u32,
     max_output_tokens: u32,
     estimated_cost_usd: f64, // double
+}
+
+#[derive(Deserialize, Serialize)]
+struct ChatMessage {
+    role: String,
+    content: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ChatRequest {
+    // crate makes it accesble anywehre within this crate
+    model: String,
+    messages: Vec<ChatMessage>,
+    max_tokens: u32,
 }
 
 impl ChatRequest {
@@ -147,6 +148,15 @@ async fn chat_completion(
     }
 }
 
+// Build the same HTTP routes for the TCP server and in-process tests.
+pub fn build_app(router: Arc<Mutex<InferenceRouter>>) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/models", get(list_models))
+        .route("/v1/chat/completions", post(chat_completion))
+        .with_state(router)
+}
+
 // function has three responsibilities
 // 1. Define which HTTP requests our server understands
 // 2. Open a network port to receive connections
@@ -174,12 +184,7 @@ pub async fn run(router: InferenceRouter) -> std::io::Result<()> {
 
     axum::serve(listener, app).await*/
 
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/v1/models", get(list_models))
-        .route("/v1/chat/completions", post(chat_completion))
-        .with_state(Arc::new(Mutex::new(router)));
-
+    let app = build_app(Arc::new(Mutex::new(router)));
     let listener = TcpListener::bind("127.0.0.1:8080").await?;
 
     axum::serve(listener, app).await
