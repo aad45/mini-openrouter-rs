@@ -1,10 +1,15 @@
 mod routing;
+mod server;
 use routing::endpoint::Endpoint;
 use routing::request::Request;
 use routing::router::Router;
 use routing::strategy::Strategy;
 
-fn main() {
+//Rust requires a synchronous program entry point. However, we want to execute asynchronous functions inside main().
+//Tokio handles that conversion for us.
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
     // could also write as let endp1: Endpoint = Endpoint::new()
     let endp1 = Endpoint::new(
         String::from("DeepInfra"),
@@ -51,11 +56,13 @@ fn main() {
 
     // match is like a c++ switch statemtn that can extract values
     match router.route(&request, &Strategy::Cheapest) {
-        Some(endpoint) => {
+        Ok(endpoint) => {
             println!("Selected provider {}", endpoint.provider());
         }
-        None => {
-            println!("No eligible endpoint found");
+        Err(error) => {
+            eprintln!("Routing failed: {error:?}");
         }
     }
+
+    server::run(router).await
 }

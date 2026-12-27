@@ -1,6 +1,7 @@
 use rand::seq::IndexedRandom;
 
 use super::endpoint::Endpoint;
+use super::error::RoutingError;
 use super::request::Request;
 use super::strategy::Strategy;
 
@@ -100,13 +101,80 @@ impl Router {
         return selected.copied();
     }
 
-    pub fn route(&mut self, request: &Request, strategy: &Strategy) -> Option<&Endpoint> {
-        match strategy {
+    pub fn route(
+        &mut self,
+        request: &Request,
+        strategy: &Strategy,
+    ) -> Result<&Endpoint, RoutingError> {
+        self.validate_request(request)?; // ? means if an error occurs, immediately return that error from the current function. otherwise continue executing.
+
+        let selected = match strategy {
             Strategy::FirstEligible => self.route_first_eligible(request),
             Strategy::Cheapest => self.route_cheapest(request),
             Strategy::RoundRobin => self.route_round_robin(request),
             Strategy::Random => self.route_random(request),
+        };
+
+        selected.ok_or(RoutingError::NoAvailableProviders) // converts an option into a result
+    }
+
+    fn validate_request(&self, request: &Request) -> Result<(), RoutingError> {
+        // no pub means priv
+
+        if self.endpoints.is_empty() {
+            return Err(RoutingError::NoEndpoints);
         }
+
+        let mut model_found = false;
+        let mut provider_available = false;
+
+        for endpoint in &self.endpoints {
+            if endpoint.model() != request.model() {
+                continue;
+            }
+
+            model_found = true;
+
+            if endpoint.is_available() == false {
+                continue;
+            }
+
+            provider_available = true;
+
+            if endpoint.supports_context(request.required_context()) {
+                return Ok(());
+            }
+        }
+
+        if !model_found {
+            return Err(RoutingError::ModelNotFound);
+        }
+
+        if !provider_available {
+            return Err(RoutingError::NoAvailableProviders);
+        }
+
+        return Err(RoutingError::ContextLengthExceeded);
+    }
+
+    pub fn available_endpoint_count(&self) -> usize {
+        self.endpoints
+            .iter()
+            .filter(|endpoint| endpoint.is_available())
+            .count() // New syntax — Iterators and closures
+    }
+
+    pub fn list_models(&self) -> Vec<String> {
+        let mut model_list: Vec<String> = Vec::new();
+
+        for endpoint in &self.endpoints {
+            let model = String::from(endpoint.model());
+            if model_list.contains(&model) == false {
+                model_list.push(model);
+            }
+        }
+
+        return model_list;
     }
 }
 
@@ -127,7 +195,7 @@ mod tests {
     // assert something is true or false
 
     //For cases where you expect no result, use:
-    //assert!(router.route(&request).is_none());
+    //assert!(router.route_first_eligible(&request).is_none());
 
     #[test]
     fn picks_first_eligible_provider() {
@@ -173,7 +241,7 @@ mod tests {
         let router = Router::new();
         let request = Request::new("DeepSeek-V3".into(), 40_000, 10_000);
 
-        assert!(router.route(&request).is_none());
+        assert!(router.route_first_eligible(&request).is_none());
     }
 
     #[test]
@@ -186,7 +254,7 @@ mod tests {
         let request = Request::new("DeepSeek-V3".into(), 40_000, 10_000);
 
         let selected = router
-            .route(&request)
+            .route_first_eligible(&request)
             .expect("expected an available endpoint");
         assert_eq!(selected.provider(), "Second");
     }
@@ -199,7 +267,7 @@ mod tests {
         let request = Request::new("DeepSeek-V3".into(), 40_000, 10_000);
 
         let selected = router
-            .route(&request)
+            .route_first_eligible(&request)
             .expect("expected room for input and output");
         assert_eq!(selected.provider(), "Second");
     }
@@ -211,7 +279,9 @@ mod tests {
         router.add_endpoint(test_endpoint("Second", "DeepSeek-V3", 64_000));
         let request = Request::new("DeepSeek-V3".into(), 40_000, 10_000);
 
-        let selected = router.route(&request).expect("expected a matching model");
+        let selected = router
+            .route_first_eligible(&request)
+            .expect("expected a matching model");
         assert_eq!(selected.provider(), "Second");
     }
 
@@ -221,7 +291,9 @@ mod tests {
         router.add_endpoint(test_endpoint("First", "DeepSeek-V3", 128_000));
         let request = Request::new("DeepSeek-V3".into(), 120_000, 8_000);
 
-        let selected = router.route(&request).expect("expected an exact fit");
+        let selected = router
+            .route_first_eligible(&request)
+            .expect("expected an exact fit");
         assert_eq!(selected.provider(), "First");
     }
 
@@ -236,7 +308,7 @@ mod tests {
         router.add_endpoint(second);
         let request = Request::new("DeepSeek-V3".into(), 40_000, 10_000);
 
-        assert!(router.route(&request).is_none());
+        assert!(router.route_first_eligible(&request).is_none());
     }
 
     #[test]
@@ -511,5 +583,120 @@ mod tests {
         router.add_endpoint(test_endpoint("Too small", "DeepSeek-V3", 49_999));
         let request = Request::new("DeepSeek-V3".into(), 40_000, 10_000);
         assert!(router.route_random(&request).is_none());
+    }
+
+    fn dispatch_router() -> Router {
+        let mut router = Router::new();
+        router.add_endpoint(priced_endpoint("First", 120_000, 400_000));
+        router.add_endpoint(priced_endpoint("Cheaper", 80_000, 280_000));
+        router
+    }
+
+    fn dispatch(router: &mut Router, strategy: Strategy) -> &str {
+        let request = Request::new("DeepSeek-V3".into(), 40_000, 10_000);
+        router
+            .route(&request, &strategy)
+            .expect("expected a provider")
+            .provider()
+    }
+
+    #[test]
+    fn dispatch_first_eligible() {
+        let mut router = dispatch_router();
+        assert_eq!(dispatch(&mut router, Strategy::FirstEligible), "First");
+        assert_eq!(dispatch(&mut router, Strategy::FirstEligible), "First");
+    }
+
+    #[test]
+    fn dispatch_cheapest() {
+        let mut router = dispatch_router();
+        assert_eq!(dispatch(&mut router, Strategy::Cheapest), "Cheaper");
+    }
+
+    #[test]
+    fn dispatch_round_robin() {
+        let mut router = dispatch_router();
+        assert_eq!(dispatch(&mut router, Strategy::RoundRobin), "First");
+        assert_eq!(dispatch(&mut router, Strategy::RoundRobin), "Cheaper");
+    }
+
+    #[test]
+    fn dispatch_random() {
+        let mut router = dispatch_router();
+        router.add_endpoint(test_endpoint("Wrong model", "DeepSeek-R1", 64_000));
+        for _ in 0..32 {
+            let provider = dispatch(&mut router, Strategy::Random);
+            assert!(matches!(provider, "First" | "Cheaper"));
+        }
+    }
+
+    #[test]
+    fn switching_strategies_preserves_round_robin_position() {
+        let mut router = dispatch_router();
+        assert_eq!(dispatch(&mut router, Strategy::RoundRobin), "First");
+        assert_eq!(dispatch(&mut router, Strategy::Cheapest), "Cheaper");
+        assert_eq!(dispatch(&mut router, Strategy::FirstEligible), "First");
+        dispatch(&mut router, Strategy::Random);
+        assert_eq!(dispatch(&mut router, Strategy::RoundRobin), "Cheaper");
+    }
+
+    fn check_routing_error(router: &mut Router, expected: RoutingError) {
+        let request = Request::new("DeepSeek-V3".into(), 40_000, 10_000);
+        for strategy in [
+            Strategy::FirstEligible,
+            Strategy::Cheapest,
+            Strategy::RoundRobin,
+            Strategy::Random,
+        ] {
+            let error = router
+                .route(&request, &strategy)
+                .err()
+                .expect("expected a routing error");
+            assert_eq!(error, expected);
+        }
+    }
+
+    #[test]
+    fn route_reports_empty_router() {
+        check_routing_error(&mut Router::new(), RoutingError::NoEndpoints);
+    }
+
+    #[test]
+    fn route_reports_missing_model() {
+        let mut router = Router::new();
+        router.add_endpoint(test_endpoint("Other", "Qwen3", 64_000));
+        check_routing_error(&mut router, RoutingError::ModelNotFound);
+    }
+
+    #[test]
+    fn route_reports_unavailable_matching_providers() {
+        let mut router = Router::new();
+        router.add_endpoint(test_endpoint("Other", "Qwen3", 64_000));
+        let mut offline = test_endpoint("Offline", "DeepSeek-V3", 64_000);
+        offline.set_available(false);
+        router.add_endpoint(offline);
+        check_routing_error(&mut router, RoutingError::NoAvailableProviders);
+    }
+
+    #[test]
+    fn route_reports_insufficient_context_on_available_providers() {
+        let mut router = Router::new();
+        let mut offline = test_endpoint("Offline", "DeepSeek-V3", 64_000);
+        offline.set_available(false);
+        router.add_endpoint(offline);
+        router.add_endpoint(test_endpoint("Too small", "DeepSeek-V3", 49_999));
+        check_routing_error(&mut router, RoutingError::ContextLengthExceeded);
+    }
+
+    #[test]
+    fn failed_validation_preserves_round_robin_position() {
+        let mut router = dispatch_router();
+        assert_eq!(dispatch(&mut router, Strategy::RoundRobin), "First");
+        let missing = Request::new("Missing".into(), 1, 1);
+        assert_eq!(
+            router.route(&missing, &Strategy::RoundRobin).err(),
+            Some(RoutingError::ModelNotFound)
+        );
+        assert_eq!(dispatch(&mut router, Strategy::RoundRobin), "Cheaper");
     }
 }
