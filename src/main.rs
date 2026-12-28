@@ -3,6 +3,7 @@ use routing::endpoint::Endpoint;
 use routing::request::Request;
 use routing::router::Router;
 use routing::strategy::Strategy;
+use std::collections::HashMap;
 
 //Rust requires a synchronous program entry point. However, we want to execute asynchronous functions inside main().
 //Tokio handles that conversion for us.
@@ -10,6 +11,31 @@ use routing::strategy::Strategy;
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     // could also write as let endp1: Endpoint = Endpoint::new()
+
+    //let api_key = std::env::var("TEST_API_KEY");
+
+    //match api_key {
+    //Ok(_) => println!("api key found"),
+    //Err(_) => println!("api key missing"),
+    //}
+    /*
+    let mut providers: HashMap<String, u32> = HashMap::new();
+    providers.insert(String::from("DeepInfra"), 250);
+    providers.insert(String::from("Fireworks"), 120);
+    providers.insert(String::from("Together"), 180);
+
+    let latency = providers.get("Fireworks");
+    match latency {
+        Some(value) => {
+            println!("Latency: {} ms", value);
+        }
+        None => {
+            println!("Provider not found");
+        }
+    }
+
+    */
+
     let endp1 = Endpoint::new(
         String::from("DeepInfra"),
         String::from("DeepSeek-V3"),
