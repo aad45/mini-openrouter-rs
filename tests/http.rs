@@ -4,6 +4,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header::CONTENT_TYPE};
 use axum::response::Response;
+use mini_openrouter_rs::providers::registry::ProviderRegistry;
 use mini_openrouter_rs::routing::endpoint::Endpoint;
 use mini_openrouter_rs::routing::router::Router as InferenceRouter;
 use mini_openrouter_rs::server;
@@ -24,7 +25,7 @@ fn app_with(endpoints: Vec<Endpoint>) -> Router {
     for endpoint in endpoints {
         router.add_endpoint(endpoint);
     }
-    server::build_app(Arc::new(Mutex::new(router)))
+    server::build_app(Arc::new(Mutex::new(router)), ProviderRegistry::new())
 }
 
 fn gateway() -> Router {
@@ -76,7 +77,10 @@ async fn health_reports_registered_and_available_counts() {
     assert_eq!(
         success(&gateway(), get("/health")).await,
         json!({
-            "status": "ok", "registered_endpoints": 4, "available_endpoints": 3
+            "status": "ok",
+            "registered_endpoints": 4,
+            "available_endpoints": 3,
+            "registered_clients": 0
         })
     );
 }
@@ -256,7 +260,7 @@ async fn poisoned_router_returns_500_on_all_routes() {
     .join();
     assert!(result.is_err());
     assert!(shared.is_poisoned());
-    let app = server::build_app(shared);
+    let app = server::build_app(shared, ProviderRegistry::new());
     for request in [get("/health"), get("/v1/models"), chat(MODEL, 1000)] {
         assert_eq!(
             send(&app, request).await.status(),

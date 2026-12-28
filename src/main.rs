@@ -1,9 +1,11 @@
+use mini_openrouter_rs::providers::config::ProviderConfig;
+use mini_openrouter_rs::providers::error::ConfigError;
+use mini_openrouter_rs::providers::registry::ProviderRegistry;
 use mini_openrouter_rs::{routing, server};
 use routing::endpoint::Endpoint;
 use routing::request::Request;
 use routing::router::Router;
 use routing::strategy::Strategy;
-use std::collections::HashMap;
 
 //Rust requires a synchronous program entry point. However, we want to execute asynchronous functions inside main().
 //Tokio handles that conversion for us.
@@ -55,10 +57,10 @@ async fn main() -> std::io::Result<()> {
 
     let endp3 = Endpoint::new(
         String::from("Groq"),
-        String::from("Qwen3"),
-        128_000,
-        50_000,
-        200_000,
+        String::from("openai/gpt-oss-20b"),
+        131_072,
+        170_000,
+        360_000,
     );
 
     let endp4 = Endpoint::new(
@@ -70,6 +72,27 @@ async fn main() -> std::io::Result<()> {
     );
 
     let mut router = Router::new();
+    let mut providers = ProviderRegistry::new();
+
+    let config = ProviderConfig::new(
+        String::from("Groq"),
+        String::from("https://api.groq.com/openai/v1"),
+        String::from("GROQ_API_KEY"),
+    );
+
+    match providers.register(&config) {
+        Ok(()) => {
+            println!("Registered {}", config.name());
+        }
+        Err(ConfigError::MissingApiKey) => {
+            println!("Missing API key, running in routing-only mode");
+        }
+        Err(error) => {
+            return Err(std::io::Error::other(format!("{error:?}")));
+            //ain() returns std::io::Result<()> while register() returns Result<(), ConfigError>.
+            //converting the configuration error into a compatible error type
+        }
+    }
 
     router.add_endpoint(endp1);
     router.add_endpoint(endp2);
@@ -77,7 +100,7 @@ async fn main() -> std::io::Result<()> {
     router.add_endpoint(endp4);
 
     // find a deepseel model
-    let request = Request::new(String::from("DeepSeek-V3"), 40_000, 10_000);
+    let request = Request::new(String::from("openai/gpt-oss-20b"), 100, 500);
 
     // match is like a c++ switch statemtn that can extract values
     match router.route(&request, &Strategy::Cheapest) {
@@ -89,5 +112,5 @@ async fn main() -> std::io::Result<()> {
         }
     }
 
-    server::run(router).await
+    server::run(router, providers).await
 }

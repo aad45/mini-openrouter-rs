@@ -1,3 +1,4 @@
+use crate::providers::registry::ProviderRegistry;
 use crate::routing::error::RoutingError;
 use crate::routing::request::Request;
 use crate::routing::router::Router as InferenceRouter;
@@ -9,6 +10,12 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 
+#[derive(Clone)]
+struct AppState {
+    router: Arc<Mutex<InferenceRouter>>,
+    providers: Arc<ProviderRegistry>,
+}
+
 // async produces a future
 // &str reference to string data
 // 'static = referenced data is valid for the entire programs lifetime
@@ -19,6 +26,7 @@ struct HealthResponse {
     status: &'static str,
     registered_endpoints: usize,
     available_endpoints: usize,
+    registered_clients: usize,
 }
 
 #[derive(Serialize)]
@@ -77,10 +85,8 @@ struct ModelsResponse {
     data: Vec<ModelInfo>,
 }
 
-async fn list_models(
-    State(router): State<Arc<Mutex<InferenceRouter>>>,
-) -> Result<Json<ModelsResponse>, StatusCode> {
-    let models = match router.lock() {
+async fn list_models(State(state): State<AppState>) -> Result<Json<ModelsResponse>, StatusCode> {
+    let models = match state.router.lock() {
         Ok(guard) => guard.list_models(),
         Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
@@ -100,14 +106,13 @@ async fn list_models(
     }));
 }
 
-async fn health(
-    State(router): State<Arc<Mutex<InferenceRouter>>>,
-) -> Result<Json<HealthResponse>, StatusCode> {
-    let response = match router.lock() {
+async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, StatusCode> {
+    let response = match state.router.lock() {
         Ok(guard) => HealthResponse {
             status: "ok",
             registered_endpoints: guard.endpoint_count(),
             available_endpoints: guard.available_endpoint_count(),
+            registered_clients: state.providers.len(),
         },
         Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
@@ -116,12 +121,12 @@ async fn health(
 }
 
 async fn chat_completion(
-    State(router): State<Arc<Mutex<InferenceRouter>>>,
+    State(state): State<AppState>,
     Json(request): Json<ChatRequest>,
 ) -> Result<Json<RoutingResponse>, StatusCode> {
     let routing_request = request.to_routing_request();
 
-    let mut guard = match router.lock() {
+    let mut guard = match state.router.lock() {
         Ok(guard) => guard,
         Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
@@ -149,12 +154,17 @@ async fn chat_completion(
 }
 
 // Build the same HTTP routes for the TCP server and in-process tests.
-pub fn build_app(router: Arc<Mutex<InferenceRouter>>) -> Router {
+pub fn build_app(router: Arc<Mutex<InferenceRouter>>, providers: ProviderRegistry) -> Router {
+    let state = AppState {
+        router,
+        providers: Arc::new(providers),
+    };
+
     Router::new()
         .route("/health", get(health))
         .route("/v1/models", get(list_models))
         .route("/v1/chat/completions", post(chat_completion))
-        .with_state(router)
+        .with_state(state)
 }
 
 // function has three responsibilities
@@ -162,7 +172,7 @@ pub fn build_app(router: Arc<Mutex<InferenceRouter>>) -> Router {
 // 2. Open a network port to receive connections
 // 3. Start accepting and processing requests
 
-pub async fn run(router: InferenceRouter) -> std::io::Result<()> {
+pub async fn run(router: InferenceRouter, providers: ProviderRegistry) -> std::io::Result<()> {
     /*
     // Result<(), std::io::Error>
 
@@ -184,7 +194,7 @@ pub async fn run(router: InferenceRouter) -> std::io::Result<()> {
 
     axum::serve(listener, app).await*/
 
-    let app = build_app(Arc::new(Mutex::new(router)));
+    let app = build_app(Arc::new(Mutex::new(router)), providers);
     let listener = TcpListener::bind("127.0.0.1:8080").await?;
 
     axum::serve(listener, app).await

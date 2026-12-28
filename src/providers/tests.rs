@@ -1,4 +1,5 @@
 use super::client::ProviderClient;
+use super::config::ProviderConfig;
 use super::error::ProviderError;
 use crate::server::ChatRequest;
 use axum::{Json, Router, routing::post};
@@ -125,3 +126,41 @@ async fn dropped_connection_is_a_request_failure() {
     server.await.unwrap();
     assert!(matches!(result, Err(ProviderError::RequestFailed(_))));
 }
+
+#[tokio::test]
+#[ignore = "Requires a live Groq API key"]
+async fn live_groq_inference() {
+    let config = ProviderConfig::new(
+        String::from("Groq"),
+        String::from("https://api.groq.com/openai/v1"),
+        String::from("GROQ_API_KEY"),
+    );
+
+    let client = config.build_client().unwrap();
+
+    let request: ChatRequest = serde_json::from_value(json!({
+        "model": "openai/gpt-oss-20b",
+        "messages": [
+            {
+                "role": "user",
+                "content": "Explain inference routing in two sentences."
+            }
+        ],
+        "max_tokens": 500
+    }))
+    .unwrap();
+
+    let start = std::time::Instant::now();
+    let response = client
+        .send_chat_request(&request)
+        .await
+        .expect("Groq inference failed");
+
+    let body = response.text().await.unwrap();
+    let elapsed = start.elapsed();
+
+    println!("End-to-end latency: {:.2?}", elapsed);
+    println!("{}", body);
+}
+
+mod registry;
