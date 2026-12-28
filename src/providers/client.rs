@@ -1,5 +1,7 @@
+use crate::providers::error::ProviderError;
 use crate::server::ChatRequest;
 use reqwest::Client;
+use reqwest::StatusCode;
 
 pub struct ProviderClient {
     client: Client,
@@ -35,5 +37,54 @@ impl ProviderClient {
             .bearer_auth(&self.api_key)
             .json(request)
             .build();
+    }
+
+    pub(crate) async fn send_chat_request(
+        &self,
+        request: &ChatRequest,
+    ) -> Result<reqwest::Response, ProviderError> {
+        /*let http_request = self.build_chat_request(request)?; // to err or not to err
+        return self.client.execute(http_request).await; // alr produces the error type
+        //Successful response — 200	Ok(response)
+        //Invalid API key — 401	Ok(response)
+        //Rate limited — 429	Ok(response)
+        //Provider internal error — 500	Ok(response)
+        //Connection refused	Err(error)
+        //DNS resolution failure	Err(error)*/
+
+        let http_request = self
+            .build_chat_request(request)
+            .map_err(ProviderError::RequestFailed)?;
+        let response = self
+            .client
+            .execute(http_request)
+            .await
+            .map_err(ProviderError::RequestFailed)?;
+
+        return Self::handle_response(response);
+    }
+
+    pub(crate) fn handle_response(
+        response: reqwest::Response,
+    ) -> Result<reqwest::Response, ProviderError> {
+        let status = response.status();
+
+        if status.is_success() {
+            return Ok(response);
+        }
+
+        if status.is_server_error() {
+            return Err(ProviderError::ServerError);
+        }
+
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(ProviderError::AuthenticationFailed);
+        }
+
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(ProviderError::RateLimited);
+        }
+
+        return Err(ProviderError::UnexpectedStatus(status.as_u16()));
     }
 }

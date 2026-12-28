@@ -1,0 +1,127 @@
+use super::client::ProviderClient;
+use super::error::ProviderError;
+use crate::server::ChatRequest;
+use axum::{Json, Router, routing::post};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+fn sample_body() -> Value {
+    json!({
+        "model": "DeepSeek-V3",
+        "messages": [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "Explain black holes"}
+        ],
+        "max_tokens": 128
+    })
+}
+
+fn sample_request() -> ChatRequest {
+    serde_json::from_value(sample_body()).unwrap()
+}
+
+#[test]
+fn builds_authenticated_json_post_with_one_slash() {
+    for base in [
+        "https://provider.example/v1",
+        "https://provider.example/v1/",
+    ] {
+        let client = ProviderClient::new("fake-key".into(), base.into());
+        let request = client.build_chat_request(&sample_request()).unwrap();
+
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(
+            request.url().as_str(),
+            "https://provider.example/v1/chat/completions"
+        );
+        assert_eq!(request.headers()["authorization"], "Bearer fake-key");
+        assert_eq!(request.headers()["content-type"], "application/json");
+        let bytes = request.body().unwrap().as_bytes().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(bytes).unwrap(),
+            sample_body()
+        );
+    }
+}
+
+// Port 0 lets the OS pick a free port for each test.
+async fn send_to_mock(status: StatusCode) -> Result<reqwest::Response, ProviderError> {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || async move { (status, Json(json!({"id": "mock-reply"}))) }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = ProviderClient::new("fake-key".into(), format!("http://{address}/v1"));
+    let result = client.send_chat_request(&sample_request()).await;
+    server.abort();
+    result
+}
+
+#[tokio::test]
+async fn success_preserves_status_and_body() {
+    for status in [StatusCode::OK, StatusCode::CREATED] {
+        let response = send_to_mock(status).await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"id": "mock-reply"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn unauthorized_is_authentication_failed() {
+    let result = send_to_mock(StatusCode::UNAUTHORIZED).await;
+    assert!(matches!(result, Err(ProviderError::AuthenticationFailed)));
+}
+
+#[tokio::test]
+async fn too_many_requests_is_rate_limited() {
+    let result = send_to_mock(StatusCode::TOO_MANY_REQUESTS).await;
+    assert!(matches!(result, Err(ProviderError::RateLimited)));
+}
+
+#[tokio::test]
+async fn server_failures_are_classified_as_server_errors() {
+    for status in [
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ] {
+        let result = send_to_mock(status).await;
+        assert!(matches!(result, Err(ProviderError::ServerError)));
+    }
+}
+
+#[tokio::test]
+async fn unexpected_status_preserves_the_code() {
+    let result = send_to_mock(StatusCode::BAD_REQUEST).await;
+    assert!(matches!(result, Err(ProviderError::UnexpectedStatus(400))));
+}
+
+#[tokio::test]
+async fn invalid_url_preserves_the_builder_error() {
+    let client = ProviderClient::new("fake-key".into(), "invalid URL".into());
+    let result = client.send_chat_request(&sample_request()).await;
+    assert!(matches!(result, Err(ProviderError::RequestFailed(err)) if err.is_builder()));
+}
+
+#[tokio::test]
+async fn dropped_connection_is_a_request_failure() {
+    // Accept the connection, then close it without returning an HTTP response.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        drop(stream);
+    });
+    let client = ProviderClient::new("fake-key".into(), format!("http://{address}/v1"));
+    let result = client.send_chat_request(&sample_request()).await;
+    server.await.unwrap();
+    assert!(matches!(result, Err(ProviderError::RequestFailed(_))));
+}
