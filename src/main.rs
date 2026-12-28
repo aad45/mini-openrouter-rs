@@ -1,3 +1,4 @@
+use mini_openrouter_rs::providers::catalog;
 use mini_openrouter_rs::providers::config::ProviderConfig;
 use mini_openrouter_rs::providers::error::ConfigError;
 use mini_openrouter_rs::providers::registry::ProviderRegistry;
@@ -55,13 +56,7 @@ async fn main() -> std::io::Result<()> {
     );
     endp2.set_available(false);
 
-    let endp3 = Endpoint::new(
-        String::from("Groq"),
-        String::from("openai/gpt-oss-20b"),
-        131_072,
-        170_000,
-        360_000,
-    );
+    let endp3 = catalog::groq_gpt_oss_20b();
 
     let endp4 = Endpoint::new(
         String::from("Fireworks"),

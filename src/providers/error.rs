@@ -5,6 +5,8 @@ pub enum ProviderError {
     ServerError,
     UnexpectedStatus(u16), // allows enum variants to cntain data
     RequestFailed(reqwest::Error),
+    InvalidResponse(reqwest::Error),
+    EmptyChoices,
 }
 
 #[derive(Debug)]

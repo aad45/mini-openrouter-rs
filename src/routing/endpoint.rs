@@ -1,5 +1,5 @@
 // Endpoint struct
-
+#[derive(Clone)]
 pub struct Endpoint {
     provider: String,
     model: String,

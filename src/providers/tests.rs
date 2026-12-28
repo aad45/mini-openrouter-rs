@@ -1,8 +1,9 @@
+use super::catalog;
 use super::client::ProviderClient;
 use super::config::ProviderConfig;
 use super::error::ProviderError;
 use crate::server::ChatRequest;
-use axum::{Json, Router, routing::post};
+use axum::{Router, http::header::CONTENT_TYPE, routing::post};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -47,10 +48,13 @@ fn builds_authenticated_json_post_with_one_slash() {
 }
 
 // Port 0 lets the OS pick a free port for each test.
-async fn send_to_mock(status: StatusCode) -> Result<reqwest::Response, ProviderError> {
+async fn mock_provider(
+    status: StatusCode,
+    body: String,
+) -> (ProviderClient, tokio::task::JoinHandle<()>) {
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || async move { (status, Json(json!({"id": "mock-reply"}))) }),
+        post(move || async move { (status, [(CONTENT_TYPE, "application/json")], body) }),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -59,6 +63,11 @@ async fn send_to_mock(status: StatusCode) -> Result<reqwest::Response, ProviderE
     });
 
     let client = ProviderClient::new("fake-key".into(), format!("http://{address}/v1"));
+    (client, server)
+}
+
+async fn send_to_mock(status: StatusCode) -> Result<reqwest::Response, ProviderError> {
+    let (client, server) = mock_provider(status, json!({"id": "mock-reply"}).to_string()).await;
     let result = client.send_chat_request(&sample_request()).await;
     server.abort();
     result
@@ -130,6 +139,7 @@ async fn dropped_connection_is_a_request_failure() {
 #[tokio::test]
 #[ignore = "Requires a live Groq API key"]
 async fn live_groq_inference() {
+    let endpoint = catalog::groq_gpt_oss_20b();
     let config = ProviderConfig::new(
         String::from("Groq"),
         String::from("https://api.groq.com/openai/v1"),
@@ -151,16 +161,40 @@ async fn live_groq_inference() {
     .unwrap();
 
     let start = std::time::Instant::now();
-    let response = client
-        .send_chat_request(&request)
+    let body = client
+        .complete_chat(&request)
         .await
         .expect("Groq inference failed");
 
-    let body = response.text().await.unwrap();
     let elapsed = start.elapsed();
-
     println!("End-to-end latency: {:.2?}", elapsed);
-    println!("{}", body);
+
+    match body.content() {
+        Some(text) => println!("Response: {}", text),
+        None => println!("No content returned"),
+    }
+
+    match body.usage.as_ref() {
+        Some(usage) => {
+            println!("Input tokens: {}", usage.prompt_tokens);
+            println!("Output tokens: {}", usage.completion_tokens);
+            println!("Total tokens: {}", usage.total_tokens);
+            println!("Reasoning tokens: {:?}", usage.reasoning_tokens());
+            println!("Non-reasoning tokens: {:?}", usage.non_reasoning_tokens());
+
+            let cost_pico =
+                endpoint.estimated_cost_pico(usage.prompt_tokens, usage.completion_tokens);
+            let cost_usd = cost_pico as f64 / 1_000_000_000_000.0;
+            println!("Inference cost: ${:.8}", cost_usd);
+        }
+        None => {
+            println!("Token usage unavailable");
+        }
+    }
+
+    assert_eq!(body.model, "openai/gpt-oss-20b");
+    assert!(!body.choices.is_empty());
 }
 
 mod registry;
+mod response;

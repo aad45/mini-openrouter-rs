@@ -1,9 +1,12 @@
+use crate::providers::error::ProviderError;
 use crate::providers::registry::ProviderRegistry;
+use crate::routing::endpoint::Endpoint;
 use crate::routing::error::RoutingError;
 use crate::routing::request::Request;
 use crate::routing::router::Router as InferenceRouter;
 use crate::routing::strategy::Strategy;
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router, extract::State, routing::get};
 use serde::{Deserialize, Serialize};
@@ -120,37 +123,72 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, S
     return Ok(Json(response));
 }
 
-async fn chat_completion(
-    State(state): State<AppState>,
-    Json(request): Json<ChatRequest>,
-) -> Result<Json<RoutingResponse>, StatusCode> {
-    let routing_request = request.to_routing_request();
-
+fn select_endpoint(state: &AppState, request: &Request) -> Result<Endpoint, StatusCode> {
     let mut guard = match state.router.lock() {
         Ok(guard) => guard,
         Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
 
-    match guard.route(&routing_request, &Strategy::Cheapest) {
-        Ok(endpoint) => {
-            let input_tokens = routing_request.input_tokens();
-            let output_tokens = routing_request.max_output_tokens();
+    match guard.route(request, &Strategy::Cheapest) {
+        Ok(endpoint) => return Ok(endpoint.clone()),
 
-            let cost = endpoint.estimated_cost_pico(input_tokens, output_tokens);
-
-            return Ok(Json(RoutingResponse {
-                model: request.model,
-                provider: String::from(endpoint.provider()),
-                estimated_input_tokens: input_tokens,
-                max_output_tokens: output_tokens,
-                estimated_cost_usd: cost as f64 / 1_000_000_000_000.0,
-            }));
+        Err(RoutingError::ModelNotFound) => {
+            return Err(StatusCode::NOT_FOUND);
         }
-        Err(RoutingError::ModelNotFound) => return Err(StatusCode::NOT_FOUND),
-        Err(RoutingError::ContextLengthExceeded) => return Err(StatusCode::BAD_REQUEST),
-        Err(RoutingError::NoEndpoints) => return Err(StatusCode::SERVICE_UNAVAILABLE),
-        Err(RoutingError::NoAvailableProviders) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        Err(RoutingError::ContextLengthExceeded) => {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Err(RoutingError::NoEndpoints) => {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        Err(RoutingError::NoAvailableProviders) => {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
     }
+}
+
+async fn chat_completion(
+    State(state): State<AppState>,
+    Json(request): Json<ChatRequest>,
+) -> Result<Response, StatusCode> {
+    let routing_request = request.to_routing_request();
+
+    let endpoint = select_endpoint(&state, &routing_request)?;
+    let client = state.providers.get(endpoint.provider()); // Option<&ProviderClient>
+
+    if !state.providers.is_empty() && client.is_none() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    if let Some(client) = client {
+        let response = match client.complete_chat(&request).await {
+            Ok(response) => response,
+
+            Err(ProviderError::RateLimited) => {
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
+
+            Err(_) => {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+        };
+
+        return Ok(Json(response).into_response());
+    }
+
+    let input_tokens = routing_request.input_tokens();
+    let output_tokens = routing_request.max_output_tokens();
+
+    let cost = endpoint.estimated_cost_pico(input_tokens, output_tokens);
+
+    return Ok(Json(RoutingResponse {
+        model: request.model,
+        provider: String::from(endpoint.provider()),
+        estimated_input_tokens: input_tokens,
+        max_output_tokens: output_tokens,
+        estimated_cost_usd: cost as f64 / 1_000_000_000_000.0,
+    })
+    .into_response());
 }
 
 // Build the same HTTP routes for the TCP server and in-process tests.

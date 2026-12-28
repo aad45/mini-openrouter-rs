@@ -33,3 +33,23 @@ pub struct Usage {
 pub struct CompletionTokenDetails {
     pub reasoning_tokens: Option<u32>,
 }
+
+impl ChatResponse {
+    pub fn content(&self) -> Option<&str> {
+        let choice = self.choices.first()?; // also works w opotion
+        return choice.message.content.as_deref();
+        //converts Option<String> into Option<&str> when called on the field
+        // zero copy accessor
+    }
+}
+
+impl Usage {
+    pub fn reasoning_tokens(&self) -> Option<u32> {
+        let details = self.completion_tokens_details.as_ref()?;
+        return details.reasoning_tokens;
+    }
+
+    pub fn non_reasoning_tokens(&self) -> Option<u32> {
+        return self.completion_tokens.checked_sub(self.reasoning_tokens()?);
+    }
+}

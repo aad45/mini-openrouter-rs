@@ -1,4 +1,5 @@
 use crate::providers::error::ProviderError;
+use crate::providers::response::ChatResponse;
 use crate::server::ChatRequest;
 use reqwest::Client;
 use reqwest::StatusCode;
@@ -86,5 +87,23 @@ impl ProviderClient {
         }
 
         return Err(ProviderError::UnexpectedStatus(status.as_u16()));
+    }
+
+    pub(crate) async fn complete_chat(
+        &self,
+        request: &ChatRequest,
+    ) -> Result<ChatResponse, ProviderError> {
+        let response = self.send_chat_request(request).await?;
+
+        let body = response
+            .json::<ChatResponse>()
+            .await
+            .map_err(ProviderError::InvalidResponse)?;
+
+        if body.choices.is_empty() {
+            return Err(ProviderError::EmptyChoices);
+        }
+
+        return Ok(body);
     }
 }
